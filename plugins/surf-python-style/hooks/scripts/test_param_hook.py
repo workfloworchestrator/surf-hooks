@@ -51,7 +51,7 @@ def _uses_parametrize(tree: ast.AST) -> bool:
             return True
         if isinstance(node, ast.Name) and node.id in ("subTest", "parametrize"):
             return True
-        if isinstance(node, ast.Str) and "parametrize" in node.s:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "parametrize" in node.value:
             return True
     return False
 
