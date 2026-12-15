@@ -3,16 +3,17 @@ name: code-writer
 description: "Delegate boilerplate code generation to the on-prem model (gpt-oss-120b by default). Use for tests, config, docstrings, type stubs, or any generation where >80% is predictable from reference files."
 ---
 
-```bash
-# Paths are relative to this SKILL.md (plugins/surf-shunt/skills/code-writer/),
-# so the same commands work under Claude Code (${CLAUDE_PLUGIN_ROOT} = plugins/surf-shunt)
-# and OpenCode (skill paths are relative to the SKILL.md directory).
+Replace `<skill-dir>` with the absolute directory containing this `SKILL.md`.
+Use the skill tool's base directory in OpenCode or `${CLAUDE_PLUGIN_ROOT}/skills/code-writer`
+in Claude Code. Run from your project directory so relative `--reference` and `--target`
+paths are resolved there.
 
+```bash
 # Generate and write directly to the target file
-../../../scripts/run-python ../../../scripts/shunt.py code-write --spec "<what to generate>" --reference <ref-file> [<ref-file> ...] --target <output-path>
+"<skill-dir>/../../scripts/run-python" "<skill-dir>/../../scripts/shunt.py" code-write --spec "<what to generate>" --reference <ref-file> [<ref-file> ...] --target <output-path>
 
 # Print to stdout instead (omit --target)
-../../../scripts/run-python ../../../scripts/shunt.py code-write --spec "<what to generate>" --reference <ref-file>
+"<skill-dir>/../../scripts/run-python" "<skill-dir>/../../scripts/shunt.py" code-write --spec "<what to generate>" --reference <ref-file>
 ```
 
 - `--reference` is required: pass the file(s) whose patterns the output must follow, plus the code under test when generating tests.

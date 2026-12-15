@@ -217,8 +217,8 @@ other projects, add them to that project's `opencode.json`:
 }
 ```
 
-(The `bulk-reader` and `code-writer` SKILL.md files use paths relative to the
-SKILL.md itself, so they work unchanged in both harnesses.)
+The `bulk-reader` and `code-writer` skills locate their scripts from the skill
+directory and run them from the active project directory.
 
 ### Shunt proxy credentials under OpenCode
 
