@@ -99,7 +99,10 @@ Three layers:
    `sed -n`, output piped or redirected to a file) pass through. Each segment of a
    compound command is checked on its own, so `cat big.py; git diff | head` still blocks.
 2. **Script** `scripts/shunt.py` (stdlib only) sends the files to the model and prints only the answer:
-   - `bulk-read --question "..." --paths a.py b.py` — the files never enter Claude's context
+   - `bulk-read --question "..." --paths a.py b.py` — the files never enter Claude's context.
+     The script verifies source citations against the text it sent. It labels resolved
+      `path:line` citations as verified and flags unresolved citations or model-written
+      line numbers for the supplied files.
    - `code-write --spec "..." --reference ref.py --target out.py` — generates boilerplate straight to disk
 3. **Skills** `bulk-reader` and `code-writer` tell Claude when to use each.
 
@@ -129,7 +132,8 @@ through the proxy). A URL and key are never mixed across sources.
 | `SURF_SHUNT_MIN_LINES` | `350` | Hook threshold |
 | `SURF_SHUNT_DISABLE` | — | `1` turns the hook off (e.g. while the model is down) |
 | `SURF_SHUNT_TIMEOUT` | `300` | Seconds per call |
-| `SURF_SHUNT_THINKING` | `off` | `on` or `off`: the `chat_template_kwargs.enable_thinking` flag sent with each request. Anything else is an error. See below |
+| `SURF_SHUNT_THINKING` | Backend default | `on` or `off` sends `chat_template_kwargs.enable_thinking`; unset or blank omits the field |
+| `SURF_SHUNT_TEMPERATURE` | Backend default | A finite non-negative number, including `0`; unset or blank omits `temperature` |
 | `SURF_SHUNT_MAX_INPUT_TOKENS` | ¾ of the model's window | Refuse larger requests (see below) |
 
 #### Per-model limits
@@ -150,21 +154,21 @@ not publish them):
 Only three quarters of the window goes to input; the answer shares the window.
 `SURF_SHUNT_MAX_INPUT_TOKENS` overrides the limit for every model.
 
-#### Thinking
+#### Optional request parameters
 
-Every request sends `chat_template_kwargs: {"enable_thinking": false}`, which
-Qwen3-style models honour. Set `SURF_SHUNT_THINKING=on` to let the model reason.
-Measured against the SURF proxy on 2026-11-02, a ~3k-token read on
-`Qwen3.8-27B-FP8` with thinking on finished within 60 s in one of three tries and
-timed out in the other two. With it off, ~3k, ~7k and ~13k-token reads took roughly
-8 s, 11 s and 55 s.
+Start with `SURF_SHUNT_TEMPERATURE` and `SURF_SHUNT_THINKING` unset. This lets each
+backend use its own defaults. Model names can be proxy aliases, so `surf-shunt`
+doesn't infer which options a backend accepts from the name.
 
-For `gpt-oss-120b` the proxy accepts the parameter, but the runs did not show a
-speed-up, so the default only helps Qwen. A model whose backend rejects unknown
-parameters would fail every call; set `SURF_SHUNT_THINKING=on` for it to send
-`enable_thinking: true` instead. The proxy also appears to cache answers by prompt
-without regard for this flag, so a repeated read can return the answer produced
-under the other setting. Change the question when benchmarking.
+If you need to tune speed or output quality, test one option at a time on tasks
+you actually run. Compare response times, timeouts, and whether the output meets
+your requirements. Turning thinking off can reduce latency on compatible backends
+that enable it by default. Options apply to both `bulk-read` and `code-write`, so
+check that both configured backends accept them. Use fresh prompts when
+benchmarking to reduce the chance of cached responses.
+
+To reproduce the previous request settings on compatible backends, set
+`SURF_SHUNT_TEMPERATURE=0.2` and `SURF_SHUNT_THINKING=off` explicitly.
 
 Request size is estimated the way the tokenizer splits text (words, single digits,
 punctuation runs), calibrated against `Qwen3.8-27B-FP8`: within about 5% for Python,

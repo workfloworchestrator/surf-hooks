@@ -16,6 +16,6 @@ The files go to the on-prem model, never into your context — only the answer c
 - Each call is independent. For a follow-up, ask again with the same `--paths`; re-sending files costs you nothing.
 - To summarize a diff, write it to a file first (`git diff main > /tmp/changes.diff`) and pass that path.
 - Ask specific questions ("which functions call `get_db`?") rather than "summarize this file".
-- Verify line numbers and exact values with a targeted Read (offset/limit) before using them in an edit.
+- For source locations, ask for citations. `bulk-read` labels the `path:line` citations it resolves against the text it sent as `[verified citation]`. Use a targeted Read for unverified or missing locations, and verify exact text and values before using them in an edit.
 - If the call fails (model unavailable, request too large), tell the user and fall back to targeted reads.
   Never retry against a different model: the point is that the content stays on-prem.
