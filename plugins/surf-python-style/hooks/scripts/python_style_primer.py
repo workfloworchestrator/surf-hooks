@@ -8,7 +8,8 @@ reminder into the conversation context so Claude prefers:
   - list/generator comprehensions over for + append patterns
   - helper functions over break/continue
 
-Only injects when the prompt seems Python-related to avoid noise.
+Claude Code injects only for Python-related prompts. OpenCode requests the
+primer at plugin setup and supplies it as system instructions.
 """
 
 import json
@@ -51,8 +52,7 @@ def main():
 
     prompt: str = event.get("prompt", "")
 
-    # Inject context only for Python-related prompts (reduce noise for other tasks)
-    if not is_python_related(prompt):
+    if not event.get("include_for_all_prompts") and not is_python_related(prompt):
         sys.exit(0)
 
     output = {

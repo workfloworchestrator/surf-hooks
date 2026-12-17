@@ -5,6 +5,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import plugin from "../plugins/surf-hooks.ts"
 import {
   isEditTool,
   isReadTool,
@@ -103,4 +104,23 @@ test("parseHookStdout", () => {
   assert.deepEqual(parseHookStdout('{"decision":"block","reason":"fix it"}'), { kind: "nudge", text: "fix it" })
   assert.equal(parseHookStdout('{"systemMessage":"needs python"}'), null)
   assert.deepEqual(parseHookStdout("plain text"), { kind: "nudge", text: "plain text" })
+})
+
+test("Python primer reaches the system context without rewriting user prompts", async () => {
+  const callbacks = new Map<string, (event: never) => unknown>()
+  await plugin.setup({
+    location: { directory: process.cwd() },
+    tool: { hook() {} },
+    session: { hook: (name: string, callback: (event: never) => unknown) => callbacks.set(name, callback) },
+  } as unknown as Parameters<typeof plugin.setup>[0])
+
+  const prompt = { text: "Please refactor this Python module." }
+  await callbacks.get("prompt")?.({ prompt } as never)
+  assert.equal(prompt.text, "Please refactor this Python module.")
+
+  const system: { type: string; text: string }[] = []
+  await callbacks.get("context")?.({ system } as never)
+  assert.equal(system.length, 1)
+  assert.equal(system[0].type, "text")
+  assert.match(system[0].text, /These rules apply to ALL Python code/)
 })
