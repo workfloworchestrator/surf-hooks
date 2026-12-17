@@ -3,11 +3,12 @@ name: bulk-reader
 description: "Delegate bulk file reading to the on-prem model (gpt-oss-120b by default). Use when you need to read files >350 lines, answer questions across 3+ files, or summarize large diffs. Not for debugging or for code you are about to edit."
 ---
 
+Replace `<skill-dir>` with the absolute directory containing this `SKILL.md`.
+Use the skill tool's base directory in OpenCode or `${CLAUDE_PLUGIN_ROOT}/skills/bulk-reader`
+in Claude Code. Run from your project directory so relative `--paths` are resolved there.
+
 ```bash
-# Paths are relative to this SKILL.md (plugins/surf-shunt/skills/bulk-reader/),
-# so the same command works under Claude Code (${CLAUDE_PLUGIN_ROOT} = plugins/surf-shunt)
-# and OpenCode (skill paths are relative to the SKILL.md directory).
-../../../scripts/run-python ../../../scripts/shunt.py bulk-read --question "<question>" --paths <file1> [<file2> ...]
+"<skill-dir>/../../scripts/run-python" "<skill-dir>/../../scripts/shunt.py" bulk-read --question "<question>" --paths <file1> [<file2> ...]
 ```
 
 The files go to the on-prem model, never into your context — only the answer comes back.
