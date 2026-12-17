@@ -10,8 +10,8 @@
  *   - execute.after  on edit/write/patch  → python_style_hook.py and
  *     test_param_hook.py (nudge feedback appended to the tool result; a depth
  *     >= 3 nesting hard-block rewrites the result to the BLOCKED message)
- *   - session "prompt" hook               → python_style_primer.py (appends the
- *     style primer to Python-related user prompts)
+ *   - session "context" hook              → python_style_primer.py (adds the
+ *     style primer to model system instructions)
  *   - execute.before on read/shell        → large_read_hook.py (blocks full
  *     reads of files over the line threshold and points at the bulk-reader
  *     skill; exit code 2 → thrown error)
@@ -101,19 +101,20 @@ export default Plugin.define({
       }
     })
 
-    // UserPromptSubmit equivalent: prime Python-related prompts.
-    await ctx.session.hook("prompt", async (event) => {
-      const result = await runHookScript(PRIMER_HOOK, { prompt: event.prompt.text }, ctx.location.directory)
-      const stdout = result.stdout.trim()
-      if (!stdout) return
+    const primer = await runHookScript(PRIMER_HOOK, { include_for_all_prompts: true }, ctx.location.directory)
+    if (primer.stdout.trim()) {
       try {
-        const parsed = JSON.parse(stdout)
+        const parsed = JSON.parse(primer.stdout)
         const context = parsed?.hookSpecificOutput?.additionalContext
-        if (typeof context === "string") event.prompt.text = `${event.prompt.text}\n\n${context}`
+        if (typeof context === "string") {
+          await ctx.session.hook("context", (event) => {
+            event.system.push({ type: "text", text: context })
+          })
+        }
       } catch {
         // not JSON: nothing to inject
       }
-    })
+    }
 
     // ── surf-shunt ─────────────────────────────────────────────────────────
 
