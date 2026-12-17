@@ -59,9 +59,12 @@ def test_strip_fences(raw: str, expected: str):
     assert shunt.strip_fences(raw) == expected
 
 
+MODEL_OVERRIDES = ("SURF_SHUNT_READ_MODEL", "SURF_SHUNT_WRITE_MODEL")
+REQUEST_OPTIONS = ("SURF_SHUNT_THINKING", "SURF_SHUNT_TEMPERATURE")
 ENV_NAMES = [
-    "SURF_SHUNT_MODEL", "SURF_SHUNT_READ_MODEL", "SURF_SHUNT_WRITE_MODEL", "SURF_SHUNT_BASE_URL",
-    "SURF_SHUNT_API_KEY", "SURF_SHUNT_THINKING", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
+    "SURF_SHUNT_MODEL", *MODEL_OVERRIDES, "SURF_SHUNT_BASE_URL",
+    "SURF_SHUNT_API_KEY", *REQUEST_OPTIONS, "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
     "LITELLM_PROXY_URL", "LITELLM_BASE_URL", "LITELLM_API_KEY", "LITELLM_API_KEY_OPENCODE",
 ]
 
@@ -118,11 +121,11 @@ def test_load_settings_max_input_tokens(clean_env, env, role, expected_limit):
 @pytest.mark.parametrize(
     ("env", "expected"),
     [
-        pytest.param({}, False, id="unset-defaults-to-off"),
+        pytest.param({}, None, id="unset"),
         pytest.param({"SURF_SHUNT_THINKING": "off"}, False, id="off"),
         pytest.param({"SURF_SHUNT_THINKING": "on"}, True, id="on"),
         pytest.param({"SURF_SHUNT_THINKING": " ON "}, True, id="case-and-whitespace-insensitive"),
-        pytest.param({"SURF_SHUNT_THINKING": ""}, False, id="empty-is-unset"),
+        pytest.param({"SURF_SHUNT_THINKING": ""}, None, id="empty-is-unset"),
     ],
 )
 def test_load_settings_thinking(clean_env, env, expected):
@@ -137,17 +140,52 @@ def test_load_settings_rejects_unknown_thinking_value(clean_env, value):
         shunt.load_settings("READ")
 
 
-@pytest.mark.parametrize("thinking", [pytest.param(False, id="off"), pytest.param(True, id="on")])
-def test_chat_sends_thinking_flag(fake_proxy, thinking):
-    calls = fake_proxy(FakeResponse(answer("- ok")))
-    shunt.chat(dataclasses.replace(SETTINGS, thinking=thinking), "system", "user")
-    assert calls[0]["chat_template_kwargs"] == {"enable_thinking": thinking}
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        pytest.param({}, None, id="unset"),
+        pytest.param({"SURF_SHUNT_TEMPERATURE": " "}, None, id="blank-is-unset"),
+        pytest.param({"SURF_SHUNT_TEMPERATURE": "0"}, 0.0, id="zero"),
+        pytest.param({"SURF_SHUNT_TEMPERATURE": " 0.2 "}, 0.2, id="trimmed-decimal"),
+    ],
+)
+def test_load_settings_temperature(clean_env, env, expected):
+    clean_env({**PROXY, **env})
+    assert shunt.load_settings("READ").temperature == expected
 
 
-def test_chat_disables_thinking_by_default(fake_proxy):
-    calls = fake_proxy(FakeResponse(answer("- ok")))
-    shunt.chat(SETTINGS, "system", "user")
-    assert calls[0]["chat_template_kwargs"] == {"enable_thinking": False}
+@pytest.mark.parametrize("value", ["no", "nan", "inf", "1e999", "-0.2"])
+def test_load_settings_rejects_invalid_temperature(clean_env, value):
+    clean_env({**PROXY, "SURF_SHUNT_TEMPERATURE": value})
+    with pytest.raises(shunt.ShuntError, match="SURF_SHUNT_TEMPERATURE"):
+        shunt.load_settings("READ")
+
+
+@pytest.mark.parametrize(
+    ("env", "options"),
+    [
+        pytest.param({}, {}, id="default"),
+        pytest.param({"SURF_SHUNT_TEMPERATURE": "0"}, {"temperature": 0.0}, id="temperature-only"),
+        pytest.param(
+            {"SURF_SHUNT_THINKING": "on"}, {"chat_template_kwargs": {"enable_thinking": True}}, id="thinking-only"
+        ),
+        pytest.param(
+            {"SURF_SHUNT_THINKING": "off", "SURF_SHUNT_TEMPERATURE": "0.2"},
+            {"chat_template_kwargs": {"enable_thinking": False}, "temperature": 0.2},
+            id="explicit-off-and-temperature",
+        ),
+    ],
+)
+def test_chat_sends_only_configured_options(clean_env, fake_proxy, env, options):
+    clean_env({**PROXY, "SURF_SHUNT_MODEL": "my-worker", **env})
+    calls = fake_proxy(FakeResponse(answer("- ok"), model_group="my-worker"))
+    shunt.chat(shunt.load_settings("READ"), "system", "user")
+    assert calls == [{
+        "model": "my-worker",
+        "messages": [{"role": "system", "content": "system"}, {"role": "user", "content": "user"}],
+        "disable_fallbacks": True,
+        **options,
+    }]
 
 
 @pytest.mark.parametrize(
@@ -324,19 +362,141 @@ def configured(monkeypatch):
     monkeypatch.setenv("SURF_SHUNT_BASE_URL", "https://proxy.example")
     monkeypatch.setenv("SURF_SHUNT_API_KEY", "key")
     monkeypatch.setenv("SURF_SHUNT_MODEL", "gpt-oss-120b")
+    for name in (*MODEL_OVERRIDES, *REQUEST_OPTIONS):
+        monkeypatch.delenv(name, raising=False)
 
 
-def test_bulk_read_cli(configured, fake_proxy, tmp_path: Path, capsys):
+@pytest.mark.parametrize(
+    ("anchor", "location"),
+    [
+        ({"file": 1, "symbol": "Service.handler"}, "service.py:2"),
+        ({"file": 1, "symbol": "handler"}, "service.py:5"),
+        ({"file": 1, "symbol": "handler", "definition": "def other():"}, None),
+        ({"file": 1, "symbol": "handler", "line": "setting = load()"}, "service.py:6"),
+        ({"file": 1, "line": "setting = load()"}, None),
+        ({"file": 1, "line": "setting=load()"}, None),
+        ({"file": 1, "symbol": "missing"}, None),
+        ({"file": 1, "symbol": "repeat", "definition": "def repeat(): ..."}, None),
+        ({"file": 2, "line": "setting = load()"}, "notes.txt:2"),
+        ({"file": 2, "symbol": "handler"}, None),
+        ({"file": 3, "symbol": "handler"}, None),
+        ({"file": True, "symbol": "handler"}, None),
+        ({"file": 1, "line": ["setting = load()"]}, None),
+    ],
+)
+def test_resolve_citations(anchor, location):
+    files = [
+        (
+            "service.py",
+            "class Service:\n"
+            "    async def handler(self):\n"
+            "        setting = load()\n"
+            "\n"
+            "def handler():\n"
+            "    setting = load()\n"
+            "def repeat(): ...\n"
+            "def repeat(): ...\n",
+        ),
+        ("notes.txt", "Setup\nsetting = load()\n"),
+    ]
+    expected = f"`{location}` [verified citation]" if location else "[unverified citation]"
+    assert shunt.resolve_citations(f"- <cite>{json.dumps(anchor)}</cite> here", files) == f"- {expected} here"
+
+
+def test_resolve_citations_flags_model_written_locations():
+    files = [("src/app.py", "def run(): ...\n"), ("Makefile", "all:\n")]
+    answer = (
+        '- `app.py:99`, ./src/app.py:1, Makefile:5, `app.py#L99`, [verified citation]. '
+        'Compare 127.0.0.1:8080 and https://example.org:8443/app.py:99 with <cite>{"file":1,"symbol":"run"}</cite>.'
+    )
+    assert shunt.resolve_citations(answer, files) == (
+        "- [unverified citation], [unverified citation], [unverified citation], [unverified citation], "
+        "[unverified citation]. Compare 127.0.0.1:8080 and https://example.org:8443/app.py:99 with "
+        "`src/app.py:1` [verified citation]."
+    )
+
+
+def test_resolve_citations_preserves_other_path_like_values():
+    files = [("src/app.py", "def run(): ...\n"), ("registry.example", "host configuration\n")]
+    answer = (
+        "- Images: `registry.example/team/app.py:123` and registry.example:5000/team/app.py:123. "
+        "Compare `other/src/app.py:1` and other.py:20-25."
+    )
+    assert shunt.resolve_citations(answer, files) == answer
+
+
+def test_resolve_citations_preserves_literal_tags_in_excerpt():
+    line = r'<p data-path="C:\docs"><cite>Example</cite></p>'
+    files = [("manual.html", f"<html>\n{line}\n</html>\n")]
+    citation = json.dumps({"file": 1, "line": line})
+    answer = f"- Evidence: <cite>{citation}</cite>. <cite>malformed</cite>"
+    assert shunt.resolve_citations(answer, files) == (
+        "- Evidence: `manual.html:2` [verified citation]. [unverified citation]"
+    )
+
+
+@pytest.mark.parametrize(
+    ("symbol", "definition", "expected"),
+    [
+        ("run", "def run(): ...", "`app.py:3` [verified citation]"),
+        ("other", "def run(): ...", "[unverified citation]"),
+        ("run", "def run():", "[unverified citation]"),
+        ("run", "", "[unverified citation]"),
+        ("repeat", "def repeat(): ...", "[unverified citation]"),
+        ("Primary.load", "def load(self): ...", "[unverified citation]"),
+        ("load", "def load(self): ...", "[unverified citation]"),
+    ],
+)
+def test_resolve_citations_falls_back_when_python_cannot_parse(symbol, definition, expected):
+    # An incomplete file exercises the same fallback on every supported interpreter.
+    files = [("app.py", (
+        "def repeat(): ...\ndef repeat(): ...\ndef run(): ...\n"
+        "class Backup:\n    def load(self): ...\n"
+        "class Primary:\n    def load(self, path): ...\n"
+        "def unfinished(\n"
+    ))]
+    citation = json.dumps({"file": 1, "symbol": symbol, "definition": definition})
+    assert shunt.resolve_citations(f"<cite>{citation}</cite>", files) == expected
+
+
+def test_bulk_read_cli(configured, fake_proxy, monkeypatch, tmp_path: Path, capsys):
     source = tmp_path / "service.py"
-    source.write_text("def handler(): ...")
-    calls = fake_proxy(FakeResponse(answer("- `handler`: does nothing")))
+    source.write_text("# Service\n\ndef handler(): ...\n")
+    calls = fake_proxy(FakeResponse(answer(
+        '- `handler` <cite>{"file":1,"symbol":"handler","definition":"def handler(): ..."}</cite>: '
+        'does nothing; also see `service.py:99`.'
+    )))
+    respond = shunt.urllib.request.urlopen
+
+    def edit_before_reply(request, timeout):
+        source.write_text("def handler(): ...\n")
+        return respond(request, timeout)
+
+    monkeypatch.setattr(shunt.urllib.request, "urlopen", edit_before_reply)
 
     shunt.main(["bulk-read", "--question", "What is here?", "--paths", str(source)])
 
     user_message = calls[0]["messages"][1]["content"]
-    assert "def handler(): ..." in user_message
+    assert f'<file id="1" path="{source}">\n# Service\n\ndef handler(): ...\n' in user_message
     assert user_message.endswith("Question: What is here?\n")
-    assert capsys.readouterr().out == "- `handler`: does nothing\n"
+    assert capsys.readouterr().out == (
+        f"- `handler` `{source}:3` [verified citation]: does nothing; also see [unverified citation].\n"
+    )
+
+
+def test_bulk_read_cli_preserves_think_tags_in_citations(configured, fake_proxy, tmp_path: Path, capsys):
+    source = tmp_path / "manual.html"
+    line = "<p><think>literal source text</think></p>"
+    source.write_text(f"<html>\n{line}\n</html>\n")
+    citation = json.dumps({"file": 1, "line": line})
+    fake_proxy(FakeResponse(answer(
+        f"<think>Consider <cite>{citation}</cite> first.</think>\n"
+        f"- Evidence: <cite>{citation}</cite>. <think>Double-check the line.</think>"
+    )))
+
+    shunt.main(["bulk-read", "--question", "Where is the paragraph?", "--paths", str(source)])
+
+    assert capsys.readouterr().out == f"- Evidence: `{source}:2` [verified citation].\n"
 
 
 def test_code_write_cli_writes_target(configured, fake_proxy, tmp_path: Path):
